@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SignSync - AI Sign Language Video Translator</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Fonts & Icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- MediaPipe -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #0f172a; color: white; overflow: hidden; }
+        
+        /* Glassmorphism */
+        .glass-panel {
+            background: rgba(30, 41, 59, 0.7);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        /* Video Container */
+        .video-wrapper {
+            position: relative;
+            border-radius: 1rem;
+            overflow: hidden;
+            background: #000;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            transition: all 0.3s ease;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+        }
+
+        /* Overlay Canvas for Sign Detection */
+        canvas.output_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            transform: scaleX(-1);
+        }
+
+        /* Animated Outlined Buttons */
+        .btn-outline {
+            border: 2px solid rgba(56, 189, 248, 0.5);
+            color: #38bdf8;
+            background: transparent;
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+        }
+        
+        .btn-outline:hover {
+            border-color: #38bdf8;
+            background: rgba(56, 189, 248, 0.1);
+            transform: translateY(-2px);
+            box-shadow: 0 0 15px rgba(56, 189, 248, 0.3);
+        }
+
+        .btn-outline:active {
+            transform: translateY(0);
+        }
+
+        .btn-danger {
+            border-color: rgba(248, 113, 113, 0.5);
+            color: #f87171;
+        }
+        
+        .btn-danger:hover {
+            border-color: #f87171;
+            background: rgba(248, 113, 113, 0.1);
+            box-shadow: 0 0 15px rgba(248, 113, 113, 0.3);
+        }
+
+        /* Captions */
+        .caption-bubble {
+            background: rgba(0, 0, 0, 0.6);
+            border-left: 4px solid #38bdf8;
+            animation: slideUp 0.3s ease-out;
+        }
+
+        @keyframes slideUp {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Grid Layout */
+        .main-grid {
+            display: grid;
+            grid-template-rows: auto 1fr auto;
+            height: 100vh;
+        }
+
+        .videos-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 1rem;
+            padding: 1rem;
+        }
+
+        @media (min-width: 768px) {
+            .videos-grid {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
+
+        .status-dot {
+            height: 8px;
+            width: 8px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .status-online { background-color: #4ade80; box-shadow: 0 0 8px #4ade80; }
+        .status-offline { background-color: #94a3b8; }
+        .status-connecting { background-color: #facc15; animation: pulse 1s infinite; }
+        
+        @keyframes pulse { 0% { opacity: 0.5; } 50% { opacity: 1; } 100% { opacity: 0.5; } }
+        
+        /* Debug Console in UI */
+        #debug-log {
+            font-family: monospace;
+            font-size: 10px;
+            color: #64748b;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            background: rgba(0,0,0,0.8);
+            width: 100%;
+            height: 100px;
+            overflow-y: auto;
+            pointer-events: none;
+            z-index: 100;
+            display: none; /* Hidden by default, toggleable if needed */
+        }
+    </style>
+</head>
+<body>
+
+<div class="main-grid">
+    
+    <!-- HEADER -->
+    <header class="glass-panel p-4 flex justify-between items-center z-10">
+        <div class="flex items-center gap-3">
+            <div class="bg-blue-500/20 p-2 rounded-lg border border-blue-500/30">
+                <i data-lucide="hand" class="text-blue-400 w-6 h-6"></i>
+            </div>
+            <div>
+                <h1 class="font-bold text-xl tracking-tight text-white">SignSync AI</h1>
+                <p class="text-xs text-slate-400">Real-time Translation System</p>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-3" id="connection-panel">
+            <div class="hidden md:flex items-center gap-2 bg-slate-800/50 px-3 py-1.5 rounded-full border border-slate-700">
+                <span id="connection-status-dot" class="status-dot status-offline"></span>
+                <span id="connection-status-text" class="text-xs font-medium text-slate-300">Disconnected</span>
+            </div>
+            
+            <div class="flex gap-2">
+                <input type="text" id="call-input" placeholder="Enter Call ID" class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:border-blue-500 w-32 md:w-48 transition-all">
+                <button id="create-btn" class="btn-outline px-4 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-2">
+                    <i data-lucide="video" class="w-4 h-4"></i> Create
+                </button>
+                <button id="join-btn" class="btn-outline px-4 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-2">
+                    <i data-lucide="log-in" class="w-4 h-4"></i> Join
+                </button>
+                <button id="settings-btn" class="btn-outline p-2 rounded-lg" title="Settings">
+                    <i data-lucide="settings" class="w-4 h-4"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- VIDEO AREA -->
+    <main class="videos-grid relative">
+        <!-- Local Stream -->
+        <div class="video-wrapper relative group">
+            <video id="local-video" autoplay playsinline muted></video>
+            <canvas id="local-canvas" class="output_canvas"></canvas>
+            
+            <div class="absolute bottom-4 left-4 z-10">
+                <div class="glass-panel px-3 py-1 rounded-full text-xs font-medium text-white/80 flex items-center gap-2">
+                    <div class="w-2 h-2 rounded-full bg-blue-400"></div> You (Signer)
+                </div>
+            </div>
+
+            <!-- Detected Gesture Overlay -->
+            <div class="absolute top-4 right-4 z-10">
+                <div id="gesture-bubble" class="hidden glass-panel px-4 py-2 rounded-xl border-l-4 border-yellow-400 shadow-lg transform transition-all">
+                    <span class="text-xs text-yellow-200 uppercase tracking-wider block mb-0.5">Detected Sign</span>
+                    <span id="gesture-text" class="text-xl font-bold text-white">---</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Remote Stream -->
+        <div class="video-wrapper relative bg-slate-900 flex items-center justify-center">
+            <video id="remote-video" autoplay playsinline></video>
+            <div id="remote-placeholder" class="absolute flex flex-col items-center gap-3 text-slate-500">
+                <div class="w-16 h-16 rounded-full bg-slate-800 flex items-center justify-center border border-slate-700">
+                    <i data-lucide="user" class="w-8 h-8 opacity-50"></i>
+                </div>
+                <p class="text-sm">Waiting for peer...</p>
+            </div>
+            
+            <div class="absolute bottom-4 left-4 z-10">
+                <div class="glass-panel px-3 py-1 rounded-full text-xs font-medium text-white/80 flex items-center gap-2">
+                    <div class="w-2 h-2 rounded-full bg-emerald-400"></div> Remote User
+                </div>
+            </div>
+
+            <!-- Remote Captions Overlay -->
+            <div id="remote-captions-container" class="absolute bottom-16 left-4 right-4 flex flex-col gap-2 pointer-events-none items-start">
+                <!-- Captions injected here -->
+            </div>
+        </div>
+    </main>
+
+    <!-- CONTROLS FOOTER -->
+    <footer class="glass-panel p-4 z-20">
+        <div class="max-w-4xl mx-auto flex flex-wrap justify-between items-center gap-4">
+            
+            <!-- Media Controls -->
+            <div class="flex gap-3">
+                <button id="cam-btn" class="btn-outline p-3 rounded-full" title="Toggle Camera">
+                    <i data-lucide="camera" class="w-5 h-5"></i>
+                </button>
+                <button id="mic-btn" class="btn-outline p-3 rounded-full" title="Toggle Mic">
+                    <i data-lucide="mic" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <!-- AI Features -->
+            <div class="flex gap-3 bg-slate-800/50 p-1.5 rounded-2xl border border-slate-700">
+                <button id="sign-mode-btn" class="btn-outline px-4 py-2 rounded-xl flex items-center gap-2 bg-blue-500/10 border-blue-500">
+                    <i data-lucide="hand" class="w-4 h-4"></i>
+                    <span class="text-sm font-semibold">Sign Detection</span>
+                    <span class="flex h-2 w-2 relative ml-1">
+                        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                        <span class="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
+                    </span>
+                </button>
+                
+                <button id="voice-mode-btn" class="btn-outline px-4 py-2 rounded-xl flex items-center gap-2 opacity-70 hover:opacity-100">
+                    <i data-lucide="message-square" class="w-4 h-4"></i>
+                    <span class="text-sm font-semibold">Voice → Sign</span>
+                </button>
+            </div>
+
+            <!-- End Call -->
+            <button id="hangup-btn" class="btn-outline btn-danger px-6 py-2 rounded-xl text-sm font-bold flex items-center gap-2">
+                <i data-lucide="phone-off" class="w-4 h-4"></i> End
+            </button>
+        </div>
+    </footer>
+
+    <!-- CLIPBOARD TOAST -->
+    <div id="toast" class="fixed top-20 left-1/2 transform -translate-x-1/2 bg-slate-800 text-white px-4 py-2 rounded-lg shadow-xl border border-slate-700 opacity-0 transition-opacity pointer-events-none z-50 flex items-center gap-2">
+        <i data-lucide="check-circle" class="w-4 h-4 text-green-400"></i>
+        <span id="toast-msg">Copied!</span>
+    </div>
+</div>
+
+<!-- CONFIG MODAL -->
+<div id="config-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center">
+    <div class="glass-panel p-6 rounded-2xl max-w-md w-full mx-4 space-y-4 shadow-2xl">
+        <div class="flex items-center gap-3 mb-2">
+            <div class="bg-yellow-500/20 p-2 rounded-lg text-yellow-400 border border-yellow-500/30">
+                <i data-lucide="settings" class="w-6 h-6"></i>
+            </div>
+            <div>
+                <h2 class="text-xl font-bold text-white">App Setup</h2>
+                <p class="text-xs text-slate-400">External Configuration</p>
+            </div>
+        </div>
+        <div class="text-slate-300 text-sm space-y-2">
+            <p>To use this app outside of the preview environment, you must provide your own Firebase credentials.</p>
+        </div>
+        
+        <div class="space-y-1">
+            <label class="text-xs font-semibold text-slate-500 uppercase tracking-wider">Firebase Config JSON</label>
+            <textarea id="firebase-config-input" rows="8" 
+                class="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-xs font-mono text-blue-300 focus:outline-none focus:border-blue-500 resize-none"
+                placeholder='const firebaseConfig = {
+  apiKey: "AIzaSy...",
+  authDomain: "your-app.firebaseapp.com",
+  projectId: "your-app",
+  storageBucket: "your-app.appspot.com",
+  messagingSenderId: "...",
+  appId: "..."
+};'></textarea>
+        </div>
+
+        <div class="flex justify-end gap-3 pt-2">
+            <button id="close-config-btn" class="text-slate-400 hover:text-white text-sm font-semibold px-3 py-2">Cancel</button>
+            <button id="save-config-btn" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors flex items-center gap-2">
+                <i data-lucide="save" class="w-4 h-4"></i> Save & Reload
+            </button>
+        </div>
+    </div>
+</div>
+
+<div id="debug-log"></div>
+
+<!-- APPLICATION LOGIC -->
+<script type="module">
+    // ---------------------------------------------------------
+    // 1. CONFIGURATION & IMPORTS
+    // ---------------------------------------------------------
+    
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, doc, setDoc, getDoc, onSnapshot, addDoc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Debug Logger
+    function log(msg, data = '') {
+        console.log(`[SignSync] ${msg}`, data);
+        const logEl = document.getElementById('debug-log');
+        logEl.innerHTML += `<div>> ${msg}</div>`;
+        logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    // --- CONFIGURATION MANAGEMENT ---
+    let firebaseConfig;
+    let appId;
+
+    const configModal = document.getElementById('config-modal');
+    const configInput = document.getElementById('firebase-config-input');
+    const saveConfigBtn = document.getElementById('save-config-btn');
+    const settingsBtn = document.getElementById('settings-btn');
+    const closeConfigBtn = document.getElementById('close-config-btn');
+
+    // Show settings
+    settingsBtn.onclick = () => {
+        const stored = localStorage.getItem('signsync_firebase_config');
+        if (stored) {
+            configInput.value = JSON.stringify(JSON.parse(stored), null, 2);
+        }
+        configModal.classList.remove('hidden');
+    };
+
+    closeConfigBtn.onclick = () => configModal.classList.add('hidden');
+
+    // Handle Config Save
+    saveConfigBtn.onclick = () => {
+        try {
+            let configStr = configInput.value.trim();
+            if (!configStr) throw new Error("The configuration field is empty. Please paste your Firebase config.");
+
+            // 1. Remove JS variable declaration (const firebaseConfig = ...)
+            if (configStr.includes('=')) {
+                configStr = configStr.substring(configStr.indexOf('=') + 1).trim();
+            }
+            // 2. Remove trailing semicolon
+            if (configStr.endsWith(';')) configStr = configStr.slice(0, -1).trim();
+            
+            // 3. Remove single-line comments //...
+            configStr = configStr.replace(/\/\/.*$/gm, '');
+            // 4. Remove multi-line comments /* ... */
+            configStr = configStr.replace(/\/\*[\s\S]*?\*\//g, '');
+            
+            // 5. Attempt to parse
+            let config;
+            try {
+                config = JSON.parse(configStr);
+            } catch (e) {
+                // If strict JSON parsing fails, it might be a JS object (unquoted keys).
+                // We'll try to convert unquoted keys to quoted keys.
+                // Regex looks for: start of line or whitespace or { or , -> followed by word -> followed by :
+                const jsonLike = configStr.replace(/([{,]\s*)([a-zA-Z0-9_]+?)\s*:/g, '$1"$2":');
+                try {
+                    config = JSON.parse(jsonLike);
+                } catch (e2) {
+                    // One last try: dangerous eval for loose JS objects (client-side only context)
+                    // This handles trailing commas which JSON.parse hates
+                    try {
+                        config = new Function('return ' + configStr)();
+                    } catch (e3) {
+                         throw new Error("Invalid JSON format. Please ensure keys are quoted (e.g., \"apiKey\": \"...\") or paste the exact object from Firebase console.");
+                    }
+                }
+            }
+
+            if (!config || !config.apiKey || !config.projectId) {
+                throw new Error("The configuration is missing required fields: 'apiKey' and 'projectId'.");
+            }
+
+            localStorage.setItem('signsync_firebase_config', JSON.stringify(config));
+            location.reload();
+        } catch (e) {
+            alert("Configuration Error:\n" + e.message);
+        }
+    };
+
+    // Initialize Logic
+    try {
+        if (typeof __firebase_config !== 'undefined') {
+            // INTERNAL ENVIRONMENT (Canvas)
+            firebaseConfig = JSON.parse(__firebase_config);
+            appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app';
+        } else {
+            // EXTERNAL ENVIRONMENT
+            const storedConfig = localStorage.getItem('signsync_firebase_config');
+            if (storedConfig) {
+                firebaseConfig = JSON.parse(storedConfig);
+                appId = 'external-user-app'; 
+            } else {
+                // No config found -> Show Modal
+                throw new Error('Setup Required');
+            }
+        }
+    } catch (e) {
+        console.warn("Setup required for external use.");
+        configModal.classList.remove('hidden');
+        // Prevent crash by using dummy data, but app won't function until config is saved
+        firebaseConfig = { apiKey: "placeholder", projectId: "placeholder" }; 
+    }
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    // Global State
+    let user = null;
+    let localStream = null;
+    let peerConnection = null;
+    let dataChannel = null;
+    let callId = '';
+    let candidateQueue = []; // Queue for ICE candidates before RemoteDescription is set
+
+    // Feature Flags
+    let isSignDetectionActive = true;
+    let isVoiceDetectionActive = false;
+
+    // AI Globals
+    let hands = null;
+    let recognition = null;
+    let synthesis = window.speechSynthesis;
+    const gestureBuffer = [];
+    const BUFFER_SIZE = 8;
+    let currentGesture = "";
+    let lastGestureTime = 0;
+
+    // DOM Elements
+    const localVideo = document.getElementById('local-video');
+    const remoteVideo = document.getElementById('remote-video');
+    const localCanvas = document.getElementById('local-canvas');
+    const canvasCtx = localCanvas.getContext('2d');
+    const createBtn = document.getElementById('create-btn');
+    const joinBtn = document.getElementById('join-btn');
+    const callInput = document.getElementById('call-input');
+    const statusText = document.getElementById('connection-status-text');
+    const statusDot = document.getElementById('connection-status-dot');
+    
+    // Initialize Icons
+    lucide.createIcons();
+
+    // ---------------------------------------------------------
+    // 2. AUTHENTICATION & MEDIA SETUP
+    // ---------------------------------------------------------
+
+    async function initAuth() {
+        try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(auth);
+            }
+        } catch (e) {
+            log("Auth failed", e.message);
+            if (e.code === 'auth/invalid-api-key') {
+                alert("Invalid Firebase API Key. Please check your settings.");
+                configModal.classList.remove('hidden');
+            }
+        }
+    }
+
+    onAuthStateChanged(auth, async (currentUser) => {
+        if (currentUser) {
+            user = currentUser;
+            log("Authenticated", user.uid);
+            await setupMedia();
+            initMediaPipe();
+            setupSpeechRecognition();
+        }
+    });
+
+    initAuth();
+
+    async function setupMedia() {
+        try {
+            localStream = await navigator.mediaDevices.getUserMedia({ 
+                video: { width: 1280, height: 720, facingMode: "user" }, 
+                audio: true 
+            });
+            localVideo.srcObject = localStream;
+            
+            localVideo.onloadedmetadata = () => {
+                localCanvas.width = localVideo.videoWidth;
+                localCanvas.height = localVideo.videoHeight;
+                startDetectionLoop();
+            };
+            log("Media initialized");
+        } catch (err) {
+            log("Media access error", err);
+            alert("Camera/Mic access denied. Please enable permissions.");
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 3. WEBRTC SIGNALING CORE (FIXED)
+    // ---------------------------------------------------------
+
+    const servers = {
+        iceServers: [
+            { urls: ['stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] }
+        ]
+    };
+
+    // --- CREATE CALL (OFFER) ---
+    createBtn.onclick = async () => {
+        if (!user || !localStream) return;
+        
+        createBtn.disabled = true;
+        joinBtn.disabled = true;
+        updateStatus("Initializing...", "connecting");
+
+        // 1. Setup PC
+        peerConnection = new RTCPeerConnection(servers);
+        setupPeerConnection(peerConnection);
+
+        // 2. Setup Data Channel (Creator side)
+        dataChannel = peerConnection.createDataChannel("chat");
+        setupDataChannel(dataChannel);
+
+        // 3. Create Firestore Refs
+        const callDocRef = doc(collection(db, 'artifacts', appId, 'public', 'data', 'calls'));
+        const offerCandidates = collection(callDocRef, 'offerCandidates');
+        const answerCandidates = collection(callDocRef, 'answerCandidates');
+
+        callId = callDocRef.id;
+        callInput.value = callId;
+        showToast("Call ID Copied!");
+        copyToClipboard(callId);
+
+        // 4. Handle ICE Candidates
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate) {
+                // log("Sending ICE candidate");
+                addDoc(offerCandidates, event.candidate.toJSON());
+            }
+        };
+
+        // 5. Create Offer
+        const offerDescription = await peerConnection.createOffer();
+        await peerConnection.setLocalDescription(offerDescription);
+        log("Offer created & set locally");
+
+        const callData = {
+            offer: { type: offerDescription.type, sdp: offerDescription.sdp },
+            createdAt: serverTimestamp()
+        };
+
+        await setDoc(callDocRef, callData);
+        updateStatus("Waiting for peer...", "connecting");
+
+        // 6. Listen for Answer
+        onSnapshot(callDocRef, (snapshot) => {
+            const data = snapshot.data();
+            if (!peerConnection.currentRemoteDescription && data?.answer) {
+                log("Answer received!");
+                const answerDescription = new RTCSessionDescription(data.answer);
+                peerConnection.setRemoteDescription(answerDescription)
+                    .then(() => {
+                        updateStatus("Connected", "online");
+                        processCandidateQueue(); // Process any buffered candidates
+                    });
+            }
+        });
+
+        // 7. Listen for Remote ICE Candidates (Answerer's candidates)
+        onSnapshot(answerCandidates, (snapshot) => {
+            snapshot.docChanges().forEach((change) => {
+                if (change.type === 'added') {
+                    const candidate = new RTCIceCandidate(change.doc.data());
+                    handleRemoteCandidate(candidate);
+                }
+            });
+        });
+    };
+
+    // --- JOIN CALL (ANSWER) ---
+    joinBtn.onclick = async () => {
+        callId = callInput.value.trim();
+        if (!callId || !user || !localStream) {
+            alert("Enter a valid Call ID");
+            return;
+        }
+
+        createBtn.disabled = true;
+        joinBtn.disabled = true;
+        updateStatus("Connecting...", "connecting");
+
+        // 1. Setup PC
+        peerConnection = new RTCPeerConnection(servers);
+        setupPeerConnection(peerConnection);
+
+        // 2. Data Channel Listener (Joiner side)
+        peerConnection.ondatachannel = (event) => {
+            dataChannel = event.channel;
+            setupDataChannel(dataChannel);
+        };
+
+        const callDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'calls', callId);
+        const offerCandidates = collection(callDocRef, 'offerCandidates');
+        const answerCandidates = collection(callDocRef, 'answerCandidates');
+
+        // 3. Handle ICE Candidates
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate) {
+                addDoc(answerCandidates, event.candidate.toJSON());
+            }
+        };
+
+        // 4. Fetch Offer
+        const callSnapshot = await getDoc(callDocRef);
+        const callData = callSnapshot.data();
+
+        if (!callData) {
+            alert("Call not found or expired");
+            location.reload();
+            return;
+        }
+
+        // 5. Set Remote Description (Offer)
+        const offerDescription = callData.offer;
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(offerDescription));
+        log("Remote offer set");
+        processCandidateQueue(); // Process any buffered candidates
+
+        // 6. Create Answer
+        const answerDescription = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answerDescription);
+
+        const answer = {
+            type: answerDescription.type,
+            sdp: answerDescription.sdp,
+        };
+
+        await updateDoc(callDocRef, { answer });
+        log("Answer sent");
+        updateStatus("Connected", "online");
+
+        // 7. Listen for Remote ICE Candidates (Creator's candidates)
+        onSnapshot(offerCandidates, (snapshot) => {
+            snapshot.docChanges().forEach((change) => {
+                if (change.type === 'added') {
+                    const candidate = new RTCIceCandidate(change.doc.data());
+                    handleRemoteCandidate(candidate);
+                }
+            });
+        });
+    };
+
+    // --- SHARED WEBRTC HELPERS ---
+
+    function setupPeerConnection(pc) {
+        // Add local tracks
+        localStream.getTracks().forEach((track) => {
+            pc.addTrack(track, localStream);
+        });
+
+        // Connection State Monitoring
+        pc.onconnectionstatechange = () => {
+            log("Connection State:", pc.connectionState);
+            if (pc.connectionState === 'disconnected') {
+                updateStatus("Disconnected", "offline");
+            }
+        };
+
+        // CRITICAL FIX: Remote Stream Handling
+        // Only assign the stream once to avoid flickering or track-overwriting
+        pc.ontrack = (event) => {
+            log("Track received:", event.track.kind);
+            if (remoteVideo.srcObject !== event.streams[0]) {
+                remoteVideo.srcObject = event.streams[0];
+                document.getElementById('remote-placeholder').classList.add('hidden');
+                log("Remote video source set");
+            }
+        };
+    }
+
+    // CRITICAL FIX: Candidate Buffering
+    function handleRemoteCandidate(candidate) {
+        if (peerConnection.remoteDescription) {
+            peerConnection.addIceCandidate(candidate)
+                .catch(e => console.error("Error adding candidate:", e));
+        } else {
+            // log("Buffering candidate (remote desc not ready)");
+            candidateQueue.push(candidate);
+        }
+    }
+
+    function processCandidateQueue() {
+        if (candidateQueue.length > 0) {
+            log(`Processing ${candidateQueue.length} buffered candidates`);
+            candidateQueue.forEach(candidate => {
+                peerConnection.addIceCandidate(candidate)
+                    .catch(e => console.error("Error adding buffered candidate:", e));
+            });
+            candidateQueue = [];
+        }
+    }
+
+    function setupDataChannel(channel) {
+        log("Data Channel Setup");
+        channel.onopen = () => log("Data Channel OPEN");
+        channel.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            handleIncomingData(data);
+        };
+    }
+
+    function sendData(type, content) {
+        if (dataChannel && dataChannel.readyState === 'open') {
+            dataChannel.send(JSON.stringify({ type, content }));
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 4. AI & LOGIC (GESTURES, SPEECH)
+    // ---------------------------------------------------------
+
+    // ... (MediaPipe init - same as before) ...
+    async function initMediaPipe() {
+        try {
+            hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+            hands.onResults(onHandsResults);
+            log("MediaPipe Loaded");
+        } catch (e) { log("MediaPipe Error", e); }
+    }
+
+    function startDetectionLoop() {
+        async function frame() {
+            if (isSignDetectionActive && localVideo.readyState >= 2 && hands) {
+                try { await hands.send({image: localVideo}); } catch(e) {}
+            }
+            requestAnimationFrame(frame);
+        }
+        frame();
+    }
+
+    function onHandsResults(results) {
+        canvasCtx.save();
+        canvasCtx.clearRect(0, 0, localCanvas.width, localCanvas.height);
+        if (results.multiHandLandmarks?.length > 0) {
+            const lm = results.multiHandLandmarks[0];
+            drawConnectors(canvasCtx, lm, HAND_CONNECTIONS, {color: 'rgba(56, 189, 248, 0.6)', lineWidth: 3});
+            for (const p of lm) {
+                canvasCtx.beginPath();
+                canvasCtx.arc(p.x * localCanvas.width, p.y * localCanvas.height, 3, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = '#fff';
+                canvasCtx.fill();
+            }
+            const gesture = analyzeGesture(lm);
+            if (gesture) handleDetectedGesture(gesture);
+            else {
+                 if (gestureBuffer.length > 0) gestureBuffer.shift();
+                 if (Date.now() - lastGestureTime > 1000) document.getElementById('gesture-bubble').classList.add('hidden');
+            }
+        }
+        canvasCtx.restore();
+    }
+
+    // ... (analyzeGesture - same as before) ...
+    function analyzeGesture(landmarks) {
+        const dist = (i1, i2) => Math.sqrt(Math.pow(landmarks[i1].x - landmarks[i2].x, 2) + Math.pow(landmarks[i1].y - landmarks[i2].y, 2));
+        const isIndexOpen = dist(8, 0) > dist(6, 0) * 1.1;
+        const isMidOpen   = dist(12, 0) > dist(10, 0) * 1.1;
+        const isRingOpen  = dist(16, 0) > dist(14, 0) * 1.1;
+        const isPinkyOpen = dist(20, 0) > dist(18, 0) * 1.1;
+        const isThumbOpen = dist(4, 17) > 0.25; 
+        
+        const openCount = (isThumbOpen?1:0) + (isIndexOpen?1:0) + (isMidOpen?1:0) + (isRingOpen?1:0) + (isPinkyOpen?1:0);
+        
+        if (openCount === 5) return "HELLO 👋";
+        if (openCount === 0) return "STOP ✊";
+        if (isIndexOpen && isMidOpen && !isRingOpen && !isPinkyOpen) return "PEACE ✌️";
+        if (isIndexOpen && !isMidOpen && !isRingOpen && !isPinkyOpen) return "ONE ☝️";
+        if (isIndexOpen && isPinkyOpen && !isMidOpen && !isRingOpen && isThumbOpen) return "LOVE 🤟";
+        if (isThumbOpen && !isIndexOpen && !isMidOpen && !isRingOpen && !isPinkyOpen) {
+            return (landmarks[4].y < landmarks[2].y) ? "YES 👍" : "NO 👎";
+        }
+        if (dist(8, 4) < 0.05 && isMidOpen && isRingOpen && isPinkyOpen) return "OK 👌";
+        return null;
+    }
+
+    function handleDetectedGesture(gesture) {
+        gestureBuffer.push(gesture);
+        if (gestureBuffer.length > BUFFER_SIZE) gestureBuffer.shift();
+        
+        const freq = {};
+        let max = 0, most = null;
+        for (const g of gestureBuffer) { freq[g] = (freq[g] || 0) + 1; if (freq[g] > max) { max = freq[g]; most = g; } }
+
+        if (max > BUFFER_SIZE * 0.6 && most !== currentGesture) {
+            currentGesture = most;
+            const el = document.getElementById('gesture-text');
+            el.innerText = currentGesture;
+            document.getElementById('gesture-bubble').classList.remove('hidden');
+            lastGestureTime = Date.now();
+            sendData('gesture', currentGesture);
+        } else if (most === currentGesture) {
+            lastGestureTime = Date.now();
+        }
+    }
+
+    // ... (Speech Setup) ...
+    function setupSpeechRecognition() {
+        if ('webkitSpeechRecognition' in window) {
+            recognition = new webkitSpeechRecognition();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.onresult = (event) => {
+                let final = '';
+                for (let i = event.resultIndex; i < event.results.length; ++i) {
+                    if (event.results[i].isFinal) final += event.results[i][0].transcript;
+                }
+                if (final) { sendData('text', final); }
+            };
+            recognition.onerror = (e) => { if (e.error !== 'no-speech') console.error(e); };
+            recognition.onend = () => { if (isVoiceDetectionActive) try { recognition.start(); } catch(e){} };
+        } else {
+            document.getElementById('voice-mode-btn').style.display = 'none';
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 5. UI INTERACTIONS
+    // ---------------------------------------------------------
+
+    // Toggles
+    const signBtn = document.getElementById('sign-mode-btn');
+    signBtn.onclick = () => {
+        isSignDetectionActive = !isSignDetectionActive;
+        toggleBtn(signBtn, isSignDetectionActive);
+        if(!isSignDetectionActive) { canvasCtx.clearRect(0,0,localCanvas.width, localCanvas.height); document.getElementById('gesture-bubble').classList.add('hidden'); }
+    };
+
+    const voiceBtn = document.getElementById('voice-mode-btn');
+    voiceBtn.onclick = () => {
+        if(!recognition) return;
+        isVoiceDetectionActive = !isVoiceDetectionActive;
+        toggleBtn(voiceBtn, isVoiceDetectionActive);
+        if(isVoiceDetectionActive) try { recognition.start(); } catch(e){}
+        else recognition.stop();
+    };
+
+    function toggleBtn(btn, active) {
+        if(active) { btn.classList.add('bg-blue-500/10', 'border-blue-500'); btn.classList.remove('opacity-70'); }
+        else { btn.classList.remove('bg-blue-500/10', 'border-blue-500'); btn.classList.add('opacity-70'); }
+    }
+
+    function handleIncomingData(data) {
+        const container = document.getElementById('remote-captions-container');
+        const bubble = document.createElement('div');
+        bubble.className = `caption-bubble px-4 py-2 rounded-xl backdrop-blur-sm shadow-lg max-w-xs break-words ${data.type === 'gesture' ? 'bg-yellow-500/80 text-yellow-100' : 'bg-blue-600/80 text-white'}`;
+        bubble.innerText = data.content;
+        container.appendChild(bubble);
+        if(data.type === 'gesture') speak(data.content.replace(/[^a-zA-Z ]/g, ""));
+        setTimeout(() => { bubble.style.opacity = '0'; setTimeout(()=>bubble.remove(), 500); }, 4000);
+    }
+
+    function speak(text) {
+        if(synthesis) synthesis.speak(new SpeechSynthesisUtterance(text));
+    }
+
+    function updateStatus(text, type) {
+        statusText.innerText = text;
+        statusDot.className = `status-dot status-${type}`;
+    }
+
+    function showToast(msg) {
+        const t = document.getElementById('toast');
+        document.getElementById('toast-msg').innerText = msg;
+        t.style.opacity = '1';
+        setTimeout(()=>t.style.opacity = '0', 3000);
+    }
+
+    function copyToClipboard(text) {
+        const input = document.createElement('input');
+        input.value = text;
+        document.body.appendChild(input);
+        input.select();
+        document.execCommand('copy');
+        document.body.removeChild(input);
+    }
+
+    // Media Controls
+    document.getElementById('cam-btn').onclick = function() {
+        const track = localStream.getVideoTracks()[0];
+        track.enabled = !track.enabled;
+        this.classList.toggle('bg-red-500/20');
+        this.classList.toggle('text-red-400');
+    };
+    document.getElementById('mic-btn').onclick = function() {
+        const track = localStream.getAudioTracks()[0];
+        track.enabled = !track.enabled;
+        this.classList.toggle('bg-red-500/20');
+        this.classList.toggle('text-red-400');
+    };
+    document.getElementById('hangup-btn').onclick = () => location.reload();
+
+</script>
+</body>
+</html>
